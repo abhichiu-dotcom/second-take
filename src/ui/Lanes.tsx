@@ -1,14 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo } from "react";
 import { HOP, type Take } from "../audio/analyze.ts";
 import type { Phrase } from "../audio/compare.ts";
+import { useWidth } from "./useWidth.ts";
 
 type Props = { a: Take; b: Take; phrases: Phrase[]; pick: number; onPick: (i: number) => void; head?: { take: 0 | 1; t: number } };
-const TAPE = 84, GAP = 92, H = TAPE * 2 + GAP + 26;
+const TAPE = 72, GAP = 76, H = TAPE * 2 + GAP + 26;
 
-/** Two strips of tape on one clock. Each ribbon joins a phrase to the same phrase in the other take. */
+/** Both takes on one clock. Each ribbon joins a phrase to the same phrase in the other take. */
 export function Lanes({ a, b, phrases, pick, onPick, head }: Props) {
-  const box = useRef<HTMLDivElement>(null), [W, setW] = useState(1000);
-  useEffect(() => { const o = new ResizeObserver(([e]) => setW(Math.max(320, e!.contentRect.width))); o.observe(box.current!); return () => o.disconnect(); }, []);
+  const [box, W] = useWidth(900);
   const total = Math.max(a.end - a.start, b.end - b.start), x = (t: Take, s: number) => ((s - t.start) / total) * W;
   const A = useMemo(() => shape(a, (s) => x(a, s), 0), [a, W, total]), B = useMemo(() => shape(b, (s) => x(b, s), TAPE + GAP), [b, W, total]);
   const tick = [1, 2, 5, 10, 20, 30].find((s) => (s / total) * W > 58) ?? 30;
@@ -22,7 +22,7 @@ export function Lanes({ a, b, phrases, pick, onPick, head }: Props) {
             <rect className="hit" x={p0} width={p1 - p0} height={TAPE} /><rect className="hit" x={q0} y={y} width={q1 - q0} height={TAPE} />
           </g>; })}
         {/* Words go on last, so a neighboring ribbon can't cover them. */}
-        <g pointerEvents="none">{phrases.map((p, i) => { const [p0, p1, q0, q1] = [x(a, p.a.start), x(a, p.a.end), x(b, p.b.start), x(b, p.b.end)]; return <g key={i} className="phrase" data-on={i === pick}><Words text={p.text || `${i + 1}`} x={(p0 + p1 + q0 + q1) / 4} width={(p1 - p0 + q1 - q0) / 2 - 14} y={TAPE + GAP / 2} /></g>; })}
+        <g pointerEvents="none">{phrases.map((p, i) => { const [p0, p1, q0, q1] = [x(a, p.a.start), x(a, p.a.end), x(b, p.b.start), x(b, p.b.end)]; return <g key={i} className="phrase" data-on={i === pick}><Words text={p.text || `${i + 1}`} x={(p0 + p1 + q0 + q1) / 4} slope={(q0 + q1 - p0 - p1) / GAP} width={(p1 - p0 + q1 - q0) / 2 - 14} y={TAPE + GAP / 2} /></g>; })}
           <path d={A.loud} className="wave" /><path d={B.loud} className="wave" /><path d={A.pitch} className="pitch" /><path d={B.pitch} className="pitch" />
           {head && <line x1={x(head.take ? b : a, head.t)} x2={x(head.take ? b : a, head.t)} y1={head.take ? TAPE + GAP : 0} y2={head.take ? 2 * TAPE + GAP : TAPE} className="head" />}
           {Array.from({ length: Math.floor(total / tick) + 1 }, (_, i) => <text key={i} x={(i * tick / total) * W} y={H - 4} className="tick" textAnchor={i ? "middle" : "start"}>{i * tick} s</text>)}</g>
@@ -43,9 +43,10 @@ function shape(t: Take, x: (s: number) => number, top: number) {
   return { loud: `M${up.join("L")}L${down.join("L")}Z`, pitch: d };
 }
 
-function Words({ text, x, width, y }: { text: string; x: number; width: number; y: number }) {
-  const fit = Math.floor(width / 7.9), words = text.split(" "), lines = [""];
+function Words({ text, x, width, y, slope }: { text: string; x: number; width: number; y: number; slope: number }) {
+  // Each line shifts sideways to stay inside a slanted ribbon.
+  const fit = Math.floor((width - Math.abs(slope) * 9) / 7.9), words = text.split(" "), lines = [""];
   for (const w of words) { const l = lines.at(-1)!; if (!l || (l + " " + w).length <= fit) lines[lines.length - 1] = l ? `${l} ${w}` : w; else lines.push(w); }
-  if (fit < 3) return null; const show = lines.slice(0, 4).map((l) => (l.length > fit ? `${l.slice(0, Math.max(1, fit - 1))}…` : l)); if (lines.length > 4) show[3] = `${show[3]!.slice(0, Math.max(1, fit - 1))}…`;
-  return <text x={x} textAnchor="middle" className="words">{show.map((l, i) => <tspan key={i} x={x} y={y + 5 + (i - (show.length - 1) / 2) * 17}>{l}</tspan>)}</text>;
+  if (fit < 7) return null; const most = Math.abs(slope) > 1 ? 1 : 4, show = lines.slice(0, most).map((l) => (l.length > fit ? `${l.slice(0, Math.max(1, fit - 1))}…` : l)); if (lines.length > most) show[most - 1] = `${show[most - 1]!.slice(0, Math.max(1, fit - 1))}…`;
+  return <text x={x} textAnchor="middle" className="words">{show.map((l, i) => <tspan key={i} x={x + slope * (i - (show.length - 1) / 2) * 17} y={y + 5 + (i - (show.length - 1) / 2) * 17}>{l}</tspan>)}</text>;
 }
