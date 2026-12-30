@@ -1,9 +1,12 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { RATE, analyze } from "../src/audio/analyze.ts";
-import { align, missing, notes, overall, phrases, place } from "../src/audio/compare.ts";
+import { emphasis } from "../src/audio/emphasis.ts";
+import { EMOTIONS, lean, moods, shares } from "../src/audio/emotion.ts";
+import { describe as read } from "../src/audio/features.ts";
+import { align, missing, notes, overall, part, phrases, place } from "../src/audio/compare.ts";
 
-const wav = (f: string) => { const b = readFileSync(new URL(`../public/${f}`, import.meta.url)), at = b.indexOf("data") + 8; return Float32Array.from({ length: (b.length - at) >> 1 }, (_, i) => b.readInt16LE(at + 2 * i) / 32768); };
+const wav = (f: string) => { const b = readFileSync(new URL(f.startsWith("take") ? `../public/${f}` : `./audio/${f}`, import.meta.url)), at = b.indexOf("data") + 8; return Float32Array.from({ length: (b.length - at) >> 1 }, (_, i) => b.readInt16LE(at + 2 * i) / 32768); };
 /** Buzzing at a known pitch with known gaps, over faint noise. */
 const buzz = (list: [number, number][]) => { const out: number[] = []; let ph = 0, seed = 1; for (const [hz, s] of list) for (let i = 0; i < s * RATE; i++) { ph += hz / RATE; seed = (seed * 16807) % 2147483647; const noise = (seed / 2147483647 - 0.5) * 0.0006; out.push(noise + (hz ? 0.2 * (Math.sin(2 * Math.PI * ph) + 0.6 * Math.sin(4 * Math.PI * ph) + 0.3 * Math.sin(6 * Math.PI * ph)) : 0)); } return Float32Array.from(out); };
 
@@ -31,4 +34,18 @@ describe("two takes of the same lines", () => {
 describe("placing the script", () => {
   it("keeps every word, once, in order", () => { for (const n of [1, 2, 5, 12]) expect(place(script, Array(n).fill(1)).join(" ")).toBe(script); });
   it("copes with no script and very short ones", () => { expect(place("", [1, 2])).toEqual([]); expect(place("Hi", [1, 2])).toEqual(["Hi", ""]); });
+});
+
+describe("emotion", () => {
+  const x = [wav("take-1.wav"), wav("take-2.wav")] as const, t = x.map((v) => analyze(v)), { phrases: list } = phrases(t[0]!, t[1]!, "It's eleven o'clock. I'm on my way to the meeting. I think I've seen this before. That is exactly what happened.");
+  it("gives the same answer in the browser's code as in training", () => { for (const q of JSON.parse(readFileSync(new URL("./emotion-python.json", import.meta.url), "utf8")) as { a: number[]; b: number[]; pa: number[]; pb: number[] }[]) { const [a, b] = shares(lean(q.a, q.b)); a.forEach((v, i) => expect(v).toBeCloseTo(q.pa[i]!, 2)); b.forEach((v, i) => expect(v).toBeCloseTo(q.pb[i]!, 2)); } });
+  it("hears which take of an actor it never met is angry and which is sad", () => { const { whole } = moods(x[0], x[1], list), at = (e: string) => EMOTIONS.indexOf(e); expect(whole![0][at("Angry")]).toBeGreaterThan(whole![1][at("Angry")]! + 0.3); expect(whole![1][at("Sad")]).toBeGreaterThan(whole![0][at("Sad")]! + 0.3); });
+  it("finds nothing between a take and itself", () => { const { whole } = moods(x[0], x[0], phrases(t[0]!, t[0]!).phrases); whole![0].forEach((v, i) => expect(v).toBeCloseTo(whole![1][i]!, 6)); });
+  it("isn't thrown by a quieter microphone", () => { const quiet = x[0].map((v) => v * 0.2), f = shares(lean(read(x[0], t[0]!.start, t[0]!.end), read(quiet, t[0]!.start, t[0]!.end))); f[0].forEach((v, i) => expect(Math.abs(v - f[1][i]!)).toBeLessThan(0.05)); });
+});
+describe("emphasis and endings", () => {
+  // Nine even syllables, with one of them higher and louder.
+  const line = (k: number) => { const list: [number, number][] = [[0, 0.3]]; for (let i = 0; i < 9; i++) list.push([i === k ? 190 : 140, 0.16], [0, 0.05]); return analyze(buzz([...list, [0, 0.3]])); };
+  it.each([2, 4, 6])("finds the syllable that stands out (%i)", (k) => { const t = line(k), { beats } = emphasis(t, part(t, t.start, t.end, undefined)); expect(beats).toHaveLength(9); expect(beats.reduce((m, b, i) => (b.weight > beats[m]!.weight ? i : m), 0)).toBe(k); });
+  it("hears a line go up or down at the end", () => { const end = (hz: number[]) => { const t = analyze(buzz([[0, 0.3], [150, 0.6], ...hz.map((h) => [h, 0.05] as [number, number]), [0, 0.3]])); return part(t, t.start, t.end, undefined).ending; }; expect(end([155, 162, 170, 180, 190])).toBeGreaterThan(2); expect(end([145, 138, 130, 122, 114])).toBeLessThan(-2); });
 });
