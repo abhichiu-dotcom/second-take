@@ -2,7 +2,7 @@ import { RATE, type Take } from "./analyze.ts";
 import type { Answer, Compared } from "./worker.ts";
 
 export const LONGEST = 120;
-export type Clip = { sound: AudioBuffer; take: Take; file: Blob };
+export type Clip = { sound: AudioBuffer; take: Take; file: Blob; samples: Float32Array };
 
 const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
 const waiting = new Map<number, (a: Answer) => void>(); let ids = 0;
@@ -19,9 +19,9 @@ export async function open(file: Blob): Promise<Clip> {
   const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(sound.duration * RATE)), RATE), src = off.createBufferSource();
   src.buffer = sound; src.connect(off.destination); src.start();
   const samples = (await off.startRendering()).getChannelData(0).slice();
-  return { sound, file, take: (await ask({ samples })).take! };
+  return { sound, file, samples, take: (await ask({ samples })).take! };
 }
-export const compare = async (a: Take, b: Take, script: string): Promise<Compared> => (await ask({ a, b, script })).compared!;
+export const compare = async (a: Clip, b: Clip, script: string): Promise<Compared> => (await ask({ a: a.take, b: b.take, xa: a.samples, xb: b.samples, script })).compared!;
 
 /** Record until stop() is called. Echo and noise removal are off, because they flatten the quiet parts. */
 export async function record(level: (x: number) => void): Promise<{ stop: () => Promise<Blob>; cancel: () => void }> {

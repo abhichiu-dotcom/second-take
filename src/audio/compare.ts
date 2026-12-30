@@ -22,14 +22,17 @@ export function align(a: Take, b: Take): { map: (t: number) => number; cost: num
   return { map, cost };
 }
 
-export type Part = { start: number; end: number; pauseAfter: number; pace: number; pitch: number; range: number; loud: number };
+export type Part = { start: number; end: number; pauseAfter: number; pace: number; pitch: number; range: number; loud: number; low: number; high: number; ending: number; swing: number };
 export type Phrase = { text: string; a: Part; b: Part };
 
-function part(t: Take, start: number, end: number, nextStart: number | undefined): Part {
-  const i = Math.round(start / HOP), j = Math.max(i + 1, Math.round(end / HOP)), voiced: number[] = []; let loud = 0, c = 0;
-  for (let k = i; k < j; k++) { if (t.pitch[k]) voiced.push(12 * Math.log2(t.pitch[k]! / 100)); if (t.speaking[k]) { loud += t.loud[k]!; c++; } }
-  voiced.sort((p, q) => p - q); const q = (p: number) => voiced[Math.floor(p * (voiced.length - 1))] ?? NaN;
-  return { start, end, pauseAfter: nextStart === undefined ? 0 : Math.max(0, nextStart - end), pace: t.syllables.filter((s) => s >= start && s < end).length / Math.max(0.05, c * HOP), pitch: voiced.length > 9 ? 100 * 2 ** (q(0.5) / 12) : NaN, range: voiced.length > 9 ? q(0.9) - q(0.1) : NaN, loud: c ? loud / c : NaN };
+/** How far the pitch travels over the last third of a second of voice, in semitones. Above zero, the line goes up. */
+function turn(v: number[]) { const w = v.slice(-34); if (w.length < 18) return NaN; const mid = (x: number[]) => [...x].sort((a, b) => a - b)[x.length >> 1]!; return mid(w.slice(-8)) - mid(w.slice(0, 8)); }
+
+export function part(t: Take, start: number, end: number, nextStart: number | undefined): Part {
+  const i = Math.round(start / HOP), j = Math.max(i + 1, Math.round(end / HOP)), voiced: number[] = [], levels: number[] = []; let loud = 0, c = 0;
+  for (let k = i; k < j; k++) { if (t.pitch[k]) voiced.push(12 * Math.log2(t.pitch[k]! / 100)); if (t.speaking[k]) { loud += t.loud[k]!; c++; levels.push(t.loud[k]!); } }
+  const ending = turn(voiced); levels.sort((p, q) => p - q); voiced.sort((p, q) => p - q); const q = (p: number) => voiced[Math.floor(p * (voiced.length - 1))] ?? NaN, hz = (p: number) => (voiced.length > 9 ? 100 * 2 ** (q(p) / 12) : NaN);
+  return { start, end, pauseAfter: nextStart === undefined ? 0 : Math.max(0, nextStart - end), pace: t.syllables.filter((s) => s >= start && s < end).length / Math.max(0.05, c * HOP), pitch: hz(0.5), low: hz(0.05), high: hz(0.95), ending, swing: levels.length > 9 ? levels[Math.floor(0.9 * (levels.length - 1))]! - levels[Math.floor(0.1 * (levels.length - 1))]! : NaN, range: voiced.length > 9 ? q(0.9) - q(0.1) : NaN, loud: c ? loud / c : NaN };
 }
 
 /** Cut both takes wherever either of them pauses, so every phrase has a partner. */
@@ -49,7 +52,7 @@ export function phrases(a: Take, b: Take, script = ""): { phrases: Phrase[]; cos
   return { phrases: out, cost };
 }
 
-const vowels = (w: string) => Math.max(1, (w.toLowerCase().replace(/[^a-z]/g, "").replace(/e$/, "").match(/[aeiouy]+/g) ?? []).length);
+export const vowels = (w: string) => Math.max(1, (w.toLowerCase().replace(/[^a-z]/g, "").replace(/e$/, "").match(/[aeiouy]+/g) ?? []).length);
 /** Guess which words belong to each phrase, from how long it lasts and where the punctuation is. */
 export function place(script: string, lengths: number[]): string[] {
   const words = script.trim().split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)), P = lengths.length;
@@ -65,10 +68,10 @@ export function place(script: string, lengths: number[]): string[] {
   return out;
 }
 
-export type Overall = { seconds: number; pace: number; words?: number; pausing: number; longest: number; pitch: number; range: number };
+export type Overall = { seconds: number; pace: number; words?: number; pausing: number; longest: number; pitch: number; range: number; low: number; high: number; swing: number };
 export function overall(t: Take, script = ""): Overall {
   const p = part(t, t.start, t.end, undefined), rest = t.pauses.reduce((s, x) => s + x.end - x.start, 0), count = script.trim() ? script.trim().split(/\s+/).length : 0;
-  return { seconds: t.end - t.start, pace: p.pace, words: count ? (count / (t.end - t.start)) * 60 : undefined, pausing: rest, longest: Math.max(0, ...t.pauses.map((x) => x.end - x.start)), pitch: p.pitch, range: p.range };
+  return { seconds: t.end - t.start, pace: p.pace, words: count ? (count / (t.end - t.start)) * 60 : undefined, pausing: rest, longest: Math.max(0, ...t.pauses.map((x) => x.end - x.start)), pitch: p.pitch, range: p.range, low: p.low, high: p.high, swing: p.swing };
 }
 
 /** True when a phrase is squeezed so hard that one take probably stops early or skips a line. */
@@ -84,6 +87,7 @@ export function notes(list: Phrase[], names: [string, string]): { phrase: number
     const la = a.end - a.start, lb = b.end - b.start, r = lb / la;
     if (la > 0.4 && (r > 1.2 || r < 1 / 1.2)) out.push({ phrase: i, size: Math.abs(Math.log(r)) / Math.log(1.2), text: `${r > 1 ? names[1] : names[0]} takes ${Math.round(((r > 1 ? r : 1 / r) - 1) * 100)}% longer to say this.` });
     const d = b.range - a.range; if (Math.abs(d) >= 3) out.push({ phrase: i, size: Math.abs(d) / 3, text: `${d > 0 ? names[1] : names[0]} moves around more in pitch here.` });
+    if (a.ending * b.ending < 0 && Math.min(Math.abs(a.ending), Math.abs(b.ending)) >= 1.5) out.push({ phrase: i, size: 1.4, text: `${a.ending > 0 ? names[0] : names[1]} goes up at the end. ${a.ending > 0 ? names[1] : names[0]} comes down.` });
     // Compare each phrase with its own take, because distance from the microphone changes the raw volume.
     const l = b.loud - typicalB - (a.loud - typicalA); if (Math.abs(l) >= 4) out.push({ phrase: i, size: Math.abs(l) / 4, text: `${l > 0 ? names[1] : names[0]} leans on this line more: it's louder than the rest of that take.` });
   });
